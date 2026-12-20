@@ -1,6 +1,7 @@
 import makeWASocket, {
   useMultiFileAuthState,
-  DisconnectReason
+  DisconnectReason,
+  fetchLatestBaileysVersion
 } from '@whiskeysockets/baileys';
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
@@ -10,15 +11,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { randomInt } from 'node:crypto';
+import readline from 'node:readline/promises';
 
 import { SYSTEM_PROMPT } from './prompt.js';
 
-// Load .env without requiring an additional dotenv dependency.
 function loadEnvFile() {
   if (!fs.existsSync('.env')) return;
 
   const content = fs.readFileSync('.env', 'utf8');
-  for (const line of content.split(/\\r?\\n/)) {
+  for (const line of content.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
 
@@ -62,20 +63,20 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function cleanResponse(value) {
   return String(value || '')
-    .replace(/^```(?:[a-z]+)?\\s*/i, '')
-    .replace(/\\s*```$/i, '')
+    .replace(/^```(?:[a-z]+)?\s*/i, '')
+    .replace(/\s*```$/i, '')
     .replace(/^["'“”]+|["'“”]+$/g, '')
     .trim();
 }
 
 function removeEmoji(value) {
   return value
-    .replace(/[\\p{Extended_Pictographic}\\p{Emoji_Component}]/gu, '')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Component}]/gu, '')
     .trim();
 }
 
 function shouldUseVN(value) {
-  const words = value.trim().split(/\\s+/u).filter(Boolean).length;
+  const words = value.trim().split(/\s+/u).filter(Boolean).length;
   return words >= 4 && words <= 30 && Math.random() < VN_PROBABILITY;
 }
 
@@ -107,7 +108,8 @@ async function generateVN(text) {
   if (!ttsText) throw new Error('Teks TTS kosong');
 
   try {
-    await runProcess('python', [
+    // Di Termux pakai python3
+    await runProcess('python3', [
       '-m', 'edge_tts',
       '--text', ttsText,
       '--voice', 'id-ID-GadisNeural',
@@ -154,7 +156,6 @@ async function getGeminiResponse(jid, userText) {
 async function handleMessage(sock, message) {
   const jid = message.key?.remoteJid;
 
-  // Only one-to-one WhatsApp chats; skip groups, status and broadcasts.
   if (!jid || !jid.endsWith('@s.whatsapp.net')) return;
   if (message.key.fromMe || processing.has(jid)) return;
 
@@ -209,21 +210,48 @@ async function handleMessage(sock, message) {
 }
 
 let reconnecting = false;
+let cachedPhoneNumber = (process.env.PHONE_NUMBER || '').replace(/\D/g, '');
+
+async function askPhoneNumberIfNeeded(state) {
+  if (state.creds.registered) return;
+  if (cachedPhoneNumber) return;
+
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout
+  });
+  const answer = await rl.question('Masukkan nomor WA bot (contoh 6281234567890): ');
+  rl.close();
+  cachedPhoneNumber = answer.replace(/\D/g, '');
+}
 
 async function startBot() {
   console.log('Starting BOT MIA...');
 
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
+  await askPhoneNumberIfNeeded(state);
+
+  let version;
+  try {
+    ({ version } = await fetchLatestBaileysVersion());
+  } catch {}
+
   const sock = makeWASocket({
+    version,
     auth: state,
     logger,
-    printQRInTerminal: true,
+    // printQRInTerminal sudah tidak dipakai di Baileys v7
     browser: ['Mia Bot', 'Chrome', '1.0.0'],
     markOnlineOnConnect: false,
-    syncFullHistory: false
+    syncFullHistory: false,
+    keepAliveIntervalMs: 25000,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: undefined
   });
 
   sock.ev.on('creds.update', saveCreds);
+
+  let pairingRequested = false;
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
@@ -234,7 +262,25 @@ async function startBot() {
     }
   });
 
-  sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
+  sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    // Minta pairing code saat koneksi siap dan belum register
+    if (qr && !pairingRequested && !state.creds.registered) {
+      pairingRequested = true;
+      try {
+        if (!cachedPhoneNumber) {
+          throw new Error('Nomor WA belum diisi. Set PHONE_NUMBER di .env');
+        }
+        const code = await sock.requestPairingCode(cachedPhoneNumber);
+        console.log('\n========================================');
+        console.log(`PAIRING CODE: ${code}`);
+        console.log('Buka WhatsApp > Perangkat Tertaut > Tautkan dengan nomor telepon');
+        console.log('========================================\n');
+      } catch (error) {
+        pairingRequested = false;
+        console.error('[PAIRING ERROR]', error.message);
+      }
+    }
+
     if (connection === 'open') {
       reconnecting = false;
       console.log('BOT MIA CONNECTED!');
@@ -248,8 +294,7 @@ async function startBot() {
 
       if (shouldReconnect && !reconnecting) {
         reconnecting = true;
-        await sleep(3000);
-        reconnecting = false;
+        await sleep(5000);
         startBot().catch(error => {
           console.error('[RECONNECT ERROR]', error);
         });
