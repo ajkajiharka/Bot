@@ -1,0 +1,16 @@
+{
+  "name": "bot-mia",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WhatsApp Gemini chatbot with a fictional Mia persona",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@google/generative-ai": "^0.24.1",
+    "@whiskeysockets/baileys": "^6.7.18",
+    "pino": "^9.6.0"
+  }
+}
