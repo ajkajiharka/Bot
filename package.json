@@ -7,8 +7,10 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
+  },
   "dependencies": {
-  "@whiskeysockets/baileys": "^7.0.0-rc.11",
-  "@google/generative-ai": "latest",
-  "pino": "latest"
+    "@whiskeysockets/baileys": "^7.0.0-rc.11",
+    "@google/generative-ai": "latest",
+    "pino": "latest"
+  }
 }
